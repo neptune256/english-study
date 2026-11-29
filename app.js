@@ -231,7 +231,11 @@ function home() {
       ${testOn ? step(++n, "주간 테스트", `이번 주 단어 ${T?.ids.length || weeklyPick().length}문제 · 객관식${T?.results.length ? ` · ${T.results.length}문제 풀었음` : ""} · ${testWeek() === DAY ? "내일(일요일)까지" : "오늘까지"}`, false, next === "test") : ""}
       ${step(++n, "단어 외우기", groupsLeft ? `${wordMix(s)} · 남은 단어 ${groupsLeft}개 · 마지막에 최종 점검` : !s.word_ids.length ? "오늘은 새 단어가 없어요 (지난 지문 복습일)" : sum.finalDone ? `${wordMix(s)} 완료` : "최종 점검만 남았어요", !wordsLeft, next === "vocab")}
       ${step(++n, "독해 + 어법", `${readingSummary(s)} · 남은 문제 ${readLeft}개`, !readLeft, next === "reading")}
-      ${step(++n, "지문 분석", sum.analysis ? `제출 완료 · ${esc(S.passageById[sum.analysis.passage_id]?.source || "")}` : analysisTarget(s) ? `${CATCHUP ? "이날" : "오늘"} 어법 문제를 분석해서 PDF로 제출` : `${CATCHUP ? "이날" : "오늘"} 지문 하나를 분석해서 PDF로 제출`, !analysisLeft, next === "analysis")}
+      ${step(++n, "지문 분석", sum.analysis
+        ? `제출 완료 · 틀린 문제 ${(sum.analysis.passage_ids || [sum.analysis.passage_id]).length}개`
+        : !readLeft && !wrongIds(s).length
+          ? "틀린 문제가 없어서 분석은 쉬어요 👍"
+          : !readLeft ? `틀린 문제 ${wrongIds(s).length}개를 분석해서 PDF로 제출` : "독해·어법에서 틀린 문제를 분석해서 PDF로 제출", !analysisLeft, next === "analysis")}
     </ol>
     ${
       next
@@ -241,6 +245,8 @@ function home() {
           ? `<div class="card center"><h2>${md(DAY)} 학습 완료!</h2>${resultLine()}<a class="btn primary big" href="${dayLink(TODAY)}">오늘 학습으로</a></div>`
           : `<div class="card center"><h2>오늘 학습 완료!</h2>${resultLine()}</div>`
     }
+    ${!wordsLeft && s.passage_ids.length ? `<button class="btn big" id="todaypdf">📄 ${CATCHUP ? "이날" : "오늘"} 독해 문제 PDF로 받기 <span class="muted small">독해 ${s.passage_ids.filter((id) => !isGrammar(id)).length} + 어법 ${s.passage_ids.filter(isGrammar).length}</span></button>
+       <p class="muted small center">인쇄하거나 노트 앱에서 풀고, 답은 앱의 "독해 + 어법"에서 골라요.</p>` : ""}
     ${extraLeft ? `<button class="btn big" id="extra">더 복습하기 · 기억이 약한 단어 ${Math.min(EXTRA_BATCH, extraLeft)}개</button>
        <p class="muted small center">원할 때만 하는 추가 복습이에요. 틀린 단어는 복습 날짜가 앞당겨져요.</p>` : ""}
     <button class="btn big wb-open" id="wordbook">📖 단어장 <span class="muted small">공부한 단어 ${Object.values(S.progressById).filter((p) => p.learned_on && S.wordById[p.word_id]).length}개 · 전체 ${S.words.length}개</span></button>
@@ -248,6 +254,7 @@ function home() {
   tap("#wordbook", () => wordbook());
   tap("#go", () => (next === "review" ? review() : next === "test" ? weeklyTest() : next === "vocab" ? vocab() : next === "reading" ? reading() : analysis()));
   tap("#extra", () => extraReview());
+  tap("#todaypdf", () => printToday());
 }
 
 // ───────────── passage analysis (PDF, not graded) ─────────────
@@ -257,57 +264,51 @@ const ANALYSIS_GUIDE = [
   "어려운 문장 2개를 골라 끊어 읽기: 주어·동사 표시하고 직독직해",
   "모르는 단어·표현 정리 (오늘 외운 단어는 형광펜)",
   "정답의 근거가 되는 문장 표시하고, 내가 고른 답이 왜 맞았는지/틀렸는지 적기",
-  "지문 전체를 해석해서 아래 '전체 해석' 칸(분석지 2쪽)에 쓰기",
+  "지문 전체를 해석해서 그 지문 뒤 '전체 해석' 칸에 쓰기",
 ];
-
-// The day's analysis is fixed to its 어법 question. (Only if a day has none, the student picks a
-// reading passage instead.)
 const GRAMMAR_GUIDE = [
   "밑줄 ①~⑤ 옆에 각각 무엇을 묻는 문법인지 적기 (예: 수 일치, 분사, 관계사, 동사 자리, 병렬)",
   "밑줄이 있는 문장마다 주어·동사에 표시하고, 수식어(전치사구·관계절·삽입구)는 괄호로 묶기",
   "틀린 밑줄을 찾아 바르게 고쳐 쓰고, 왜 틀렸는지 한 줄로 쓰기",
   "나머지 네 개가 맞는 이유를 한 줄씩 쓰기",
-  "어려운 문장 1~2개 끊어 읽기(직독직해), 모르는 단어 정리",
-  "지문 전체를 해석해서 아래 '전체 해석' 칸(분석지 2쪽)에 쓰기",
+  "지문 전체를 해석해서 그 지문 뒤 '전체 해석' 칸에 쓰기",
 ];
-const analysisTarget = (set) => set.passage_ids.find((id) => isGrammar(id) && S.passageById[id]) || null;
-/** Does this day have something to analyze? */
-const hasAnalysis = (set) => set.passage_ids.some((id) => S.passageById[id]);
+
+// The day's analysis covers the problems the student got wrong (독해 and 어법), all in one PDF.
+// No wrong answers → nothing to analyze that day.
+const readingFinished = (set) => set.passage_ids.every((id) => (set.summary.readingDone || []).find((r) => r.id === id));
+/** Passages answered wrong, in the day's order. */
+const wrongIds = (set) => {
+  const wrong = new Set((set.summary.readingDone || []).filter((r) => !r.correct).map((r) => r.id));
+  return set.passage_ids.filter((id) => wrong.has(id) && S.passageById[id]);
+};
+/** Does this day (still) need an analysis? Before the reading is done we can't tell yet. */
+const hasAnalysis = (set) => (readingFinished(set) ? wrongIds(set).length > 0 : set.passage_ids.length > 0);
 
 function analysis() {
-  const target = analysisTarget(S.set);
-  if (target) return analysisFor(S.passageById[target], { fixed: true });
-  const sum = S.set.summary;
-  const ids = S.set.passage_ids.filter((id) => !isGrammar(id));
-  const wrong = new Set(sum.readingDone.filter((r) => !r.correct).map((r) => r.id));
+  const ids = wrongIds(S.set);
+  if (!ids.length) return home();
+  const passages = ids.map((id) => S.passageById[id]);
+  const read = S.set.summary.readingDone;
+  const CIR = "①②③④⑤";
+  const hasGrammar = passages.some((p) => isGrammar(p.id));
+  const hasReading = passages.some((p) => !isGrammar(p.id));
   screen(`
-    <div class="bar"><span>지문 분석</span></div>
+    <div class="bar"><span>지문 분석 · 틀린 문제 ${ids.length}개</span></div>
     <div class="card">
-      <h2>분석할 지문을 하나 고르세요</h2>
-      <p class="muted small">채점은 없어요. 선생님이 수업 때 함께 봐요.</p>
+      <h2>틀린 문제를 분석해 보세요</h2>
+      <p class="muted small">채점은 없어요. 선생님이 수업 때 함께 봐요. 틀린 문제 ${ids.length}개를 PDF 하나로 제출해요.</p>
+      <div class="options">${passages.map((p) => {
+        const r = read.find((x) => x.id === p.id);
+        return `<div class="opt" style="cursor:default"><div><b>${esc(p.qtype)}</b> · ${esc(p.source)}
+          <div class="muted small">내 답 ${CIR[r.pick - 1] || "-"} · 정답 ${CIR[p.questions[0].answer - 1]}</div></div></div>`;
+      }).join("")}</div>
     </div>
-    <div class="options">${ids.map((id) => {
-      const p = S.passageById[id];
-      return `<button class="opt pick" data-id="${esc(id)}">
-        <div><b>${esc(p.qtype)}</b> · ${esc(p.source)} ${wrong.has(id) ? `<span class="badge">틀린 지문 · 추천</span>` : ""}
-        <div class="muted small">${esc((p.box || p.body).replace(/\{\/?u\}/g, "").slice(0, 90))}…</div></div>
-      </button>`;
-    }).join("")}</div>
-    <button class="btn big" id="back">나중에 할게요</button>`);
-  tap("#back", () => home());
-  tap(".pick", (el) => analysisFor(S.passageById[el.dataset.id]));
-}
-
-function analysisFor(p, { fixed = false } = {}) {
-  const guide = isGrammar(p.id) ? GRAMMAR_GUIDE : ANALYSIS_GUIDE;
-  screen(`
-    <div class="bar"><span>지문 분석 · ${esc(p.qtype)}</span><span class="muted small">${esc(p.source)}</span></div>
     <div class="card">
-      <h2>${isGrammar(p.id) ? "오늘의 어법 문제를 분석해 보세요" : "이렇게 분석해 보세요"}</h2>
-      ${isGrammar(p.id) ? `<p class="muted small">독해에서 푼 어법 문제예요. 아래 순서대로 분석해 주세요.</p>` : ""}
-      <ol class="guide">${guide.map((g) => `<li>${esc(g)}</li>`).join("")}</ol>
-      <p class="muted small">① 아래 "지문 열기"로 지문을 PDF로 저장하거나 인쇄하고 ② 굿노트·노트 앱이나 종이에 분석하고 2쪽 '전체 해석' 칸에 해석까지 쓴 뒤 ③ PDF로 내보내서(사진은 PDF로 변환) 제출하세요.</p>
-      <button class="btn big" id="print">지문 열기 (PDF 저장·인쇄)</button>
+      ${hasReading ? `<h2>독해 문제 분석</h2><ol class="guide">${ANALYSIS_GUIDE.map((g) => `<li>${esc(g)}</li>`).join("")}</ol>` : ""}
+      ${hasGrammar ? `<h2>어법 문제 분석</h2><ol class="guide">${GRAMMAR_GUIDE.map((g) => `<li>${esc(g)}</li>`).join("")}</ol>` : ""}
+      <p class="muted small">① 아래 "틀린 문제 열기"로 분석지를 PDF로 저장하거나 인쇄하고 ② 굿노트·노트 앱이나 종이에 분석하고 지문마다 '전체 해석' 칸에 해석까지 쓴 뒤 ③ PDF 하나로 내보내서(사진은 PDF로 변환) 제출하세요.</p>
+      <button class="btn big" id="print">틀린 문제 열기 (PDF 저장·인쇄)</button>
     </div>
     <div class="card">
       <h2>분석 PDF 제출</h2>
@@ -318,9 +319,9 @@ function analysisFor(p, { fixed = false } = {}) {
       <button class="btn primary big" id="send" disabled>제출하기</button>
       <div id="fb"></div>
     </div>
-    <button class="btn big" id="back">${fixed ? "나중에 할게요" : "다른 지문 고르기"}</button>`);
-  tap("#back", () => (fixed ? home() : analysis()));
-  tap("#print", () => printPassage(p));
+    <button class="btn big" id="back">나중에 할게요</button>`);
+  tap("#back", () => home());
+  tap("#print", () => printPassages(passages, { title: `틀린 문제 분석지 · ${md(DAY)}`, analysis: true }));
   const input = $app.querySelector("#file");
   input.addEventListener("change", () => {
     const f = input.files[0];
@@ -336,8 +337,8 @@ function analysisFor(p, { fixed = false } = {}) {
     btn.disabled = true;
     btn.textContent = "올리는 중…";
     try {
-      const row = await db.submitAnalysis({ day: DAY, passageId: p.id, file: f });
-      S.set.summary.analysis = { passage_id: p.id, path: row.path, file_name: f.name, at: new Date().toISOString() };
+      const row = await db.submitAnalysis({ day: DAY, passageId: ids[0], file: f });
+      S.set.summary.analysis = { passage_id: ids[0], passage_ids: ids, path: row.path, file_name: f.name, at: new Date().toISOString() };
       await saveSet();
       fb.innerHTML = `<div class="fb good">제출했어요! 수고했어요.</div>`;
       await wait(1200);
@@ -351,16 +352,31 @@ function analysisFor(p, { fixed = false } = {}) {
 }
 
 /**
- * A clean, printable copy of the passage shown inside the app (no popup, so it also works
- * from the home-screen app). "인쇄 / PDF로 저장" opens the system print sheet, where the
- * student can print or save as PDF and then annotate it in a notes app.
+ * A clean, printable copy of passages shown inside the app (no popup, so it also works from the
+ * home-screen app). "인쇄 / PDF로 저장" opens the system print sheet, where the student can print
+ * or save as PDF and then annotate it in a notes app.
+ *   analysis: false → today's problems to solve (questions only, no answers), one passage per page
+ *   analysis: true  → each passage + 분석 메모 lines, then a '전체 해석' page
  */
-function printPassage(p) {
-  const body = esc(p.body)
-    .replace(/\{u\}/g, "<u>").replace(/\{\/u\}/g, "</u>")
-    .replace(/_{3,}/g, "<span class='pblank'></span>")
-    .split(/\n{2,}/).map((x) => `<p>${x.replace(/\n/g, "<br>")}</p>`).join("");
-  const q = p.questions[0];
+function printPassages(passages, { title, analysis = false }) {
+  const readIds = S.set.passage_ids.filter((x) => !isGrammar(x));
+  const label = (p) => (isGrammar(p.id) ? "어법" : `독해 ${readIds.indexOf(p.id) + 1}`);
+  const one = (p, i) => {
+    const body = esc(p.body)
+      .replace(/\{u\}/g, "<u>").replace(/\{\/u\}/g, "</u>")
+      .replace(/_{3,}/g, "<span class='pblank'></span>")
+      .split(/\n{2,}/).map((x) => `<p>${x.replace(/\n/g, "<br>")}</p>`).join("");
+    const q = p.questions[0];
+    return `<section class="psec ${i ? "pnew" : ""}">
+      <h1>${esc(label(p))} · ${esc(p.instruction)} <span class="pg">(${esc(p.source)})</span></h1>
+      ${p.box ? `<div class="given">${esc(p.box).replace(/\n/g, "<br>")}</div>` : ""}
+      <div class="pbody">${body}</div>
+      ${p.glossary.length ? `<div class="pg">${p.glossary.map((g) => "* " + esc(g)).join("&nbsp;&nbsp;")}</div>` : ""}
+      ${q.choices.every((c, j) => c.trim() === "①②③④⑤"[j]) ? "" : `<ol class="pc">${q.choices.map((c) => `<li>${esc(c)}</li>`).join("")}</ol>`}
+      ${analysis ? `<div class="plines"><b>분석 메모</b>${"<div></div>".repeat(8)}</div>
+        <div class="plines ptrans"><b>전체 해석</b> <span class="pg">${esc(label(p))} 지문 전체를 한 문장씩 우리말로 옮겨 쓰세요</span>${"<div></div>".repeat(22)}</div>` : ""}
+    </section>`;
+  };
   const sheet = document.createElement("div");
   sheet.className = "print-sheet";
   sheet.innerHTML = `
@@ -368,21 +384,25 @@ function printPassage(p) {
       <button class="btn primary" id="doprint">인쇄 / PDF로 저장</button>
       <button class="btn" id="closeprint">돌아가기</button>
     </div>
-    <h1>${esc(p.source)} · ${esc(p.instruction)}</h1>
-    ${p.box ? `<div class="given">${esc(p.box).replace(/\n/g, "<br>")}</div>` : ""}
-    <div class="pbody">${body}</div>
-    ${p.glossary.length ? `<div class="pg">${p.glossary.map((g) => "* " + esc(g)).join("&nbsp;&nbsp;")}</div>` : ""}
-    ${q.choices.every((c, i) => c.trim() === "①②③④⑤"[i]) ? "" : `<ol class="pc">${q.choices.map((c) => `<li>${esc(c)}</li>`).join("")}</ol>`}
-    <div class="plines"><b>분석 메모</b>${"<div></div>".repeat(8)}</div>
-    <div class="plines ptrans"><b>전체 해석</b> <span class="pg">지문 전체를 한 문장씩 우리말로 옮겨 쓰세요</span>${"<div></div>".repeat(22)}</div>`;
+    <p class="pg">${esc(title)}</p>
+    ${passages.map(one).join("")}`;
   document.body.appendChild(sheet);
   document.body.classList.add("printing");
+  const docTitle = document.title;
+  document.title = title.replace(/[ ·/]+/g, "_"); // default PDF file name
   window.scrollTo(0, 0);
   sheet.querySelector("#doprint").addEventListener("click", () => window.print());
   sheet.querySelector("#closeprint").addEventListener("click", () => {
     sheet.remove();
     document.body.classList.remove("printing");
+    document.title = docTitle;
   });
+}
+
+/** Today's 독해 + 어법 problems as a printable PDF (to solve on paper, then answer in the app). */
+function printToday() {
+  const passages = S.set.passage_ids.map((id) => S.passageById[id]).filter(Boolean);
+  printPassages(passages, { title: `오늘의 독해 · ${md(DAY)}` });
 }
 
 /** Where an interrupted session will pick up. */

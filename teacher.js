@@ -194,7 +194,9 @@ function dayWork(day) {
   const s = d.summary || {};
   const ev = D.events.filter((e) => e.day === day);
   const read = s.readingDone || [];
-  const needsAnalysis = d.passage_ids.some((id) => D.passageById[id]); // fixed to the day's 어법 question
+  // The analysis covers the problems answered wrong; a day with none needs no analysis.
+  const readAll = d.passage_ids.every((id) => (s.readingDone || []).find((r) => r.id === id));
+  const needsAnalysis = s.analysis || (readAll ? (s.readingDone || []).some((r) => !r.correct) : d.passage_ids.length > 0);
   const parts = [];
   if (d.review_ids.length) {
     const n = new Set(s.reviewsDone || []).size;
@@ -704,8 +706,13 @@ function printClass(day) {
   });
   // The student's own analysis PDF (if submitted) goes in as page images after the reading section.
   const analysis = d.summary.analysis;
-  const anPassage = analysis ? D.passageById[analysis.passage_id] : null;
-  const anNo = analysis ? items.findIndex(({ p }) => p.id === analysis.passage_id) + 1 : 0;
+  // Older submissions name one passage; newer ones list every wrong problem analyzed.
+  const anIds = analysis ? analysis.passage_ids || [analysis.passage_id] : [];
+  const anLabel = anIds.map((id) => {
+    const no = items.findIndex(({ p }) => p.id === id) + 1;
+    const p = D.passageById[id];
+    return `${no ? `${no}번 ` : ""}${esc(p ? `${p.qtype}` : id)}`;
+  }).join(" · ");
   const grammarNo = analysis ? 4 : 3;
   const choicesHtml = (q) => {
     const symbolsOnly = q.choices.every((c, i) => c.trim() === CIRCLED[i]); // 어법·무관: marks are in the text
@@ -767,7 +774,7 @@ function printClass(day) {
       </section>`).join("")}
 
     ${analysis ? `<div class="an-page">
-      <h2 class="pc-h">3. 학생이 분석한 지문 <span class="pg">${anNo ? `${anNo}번 · ` : ""}${esc(anPassage?.source || analysis.passage_id)}</span></h2>
+      <h2 class="pc-h">3. 학생이 분석한 틀린 문제 <span class="pg">${anLabel}</span></h2>
       <div id="an-pages"><p class="pg" id="an-status">학생이 제출한 분석 PDF를 불러오는 중…</p></div>
     </div>` : ""}
 
