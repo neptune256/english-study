@@ -58,9 +58,13 @@ function render() {
   $app.innerHTML = `
     <header class="top"><h1>학습 대시보드</h1><span class="small"><a href="math-teacher.html${location.search}" class="muted">수학 대시보드 →</a> · <a href="index.html" class="muted">학생 화면 →</a></span></header>
     ${REMOTE ? "" : `<p class="note">로컬 테스트 모드: 이 브라우저에 저장된 기록만 보입니다.</p>`}
-    ${daysLeft <= 5 ? `<div class="alert">⚠ 새 지문이 <b>약 ${daysLeft}일분</b> 남았습니다 (예상 소진 ${runout.slice(5).replace("-", "/")}).
+    ${Math.floor(poolLeft / PASSAGES_PER_DAY) <= 5 ? `<div class="alert">⚠ 새 <b>독해 지문</b>이 약 <b>${Math.floor(poolLeft / PASSAGES_PER_DAY)}일분</b>(${poolLeft}개) 남았습니다.
       컴퓨터를 켜고 Claude 앱을 열어 두면 저녁 8시 예약 작업이 자동으로 채웁니다.
       바닥나도 앱은 멈추지 않고 예전에 틀린 지문을 다시 냅니다.</div>` : ""}
+    ${grammarLeft <= 5 ? `<div class="alert">⚠ 새 <b>어법 문제</b>가 ${grammarLeft}개 남았습니다.
+      넣어 두신 모의고사 PDF의 어법 문제(29번)는 모두 만들어서, 자동 보충으로는 더 만들 수 없습니다.
+      새 어법 문제가 필요하면 교육청 모의고사(3·7·10월) PDF를 더 넣어 주세요.
+      그전까지는 앱이 예전 어법 문제를 틀린 것부터 다시 냅니다 (독해는 영향 없음).</div>` : ""}
     <div class="kpis">
       <div class="kpi lv-ctl">
         <div class="v"><button class="lv-btn" data-d="-0.5" ${D.state.level <= 1 ? "disabled" : ""} aria-label="난이도 낮추기">−</button><span>${D.state.level}</span><button class="lv-btn" data-d="0.5" ${D.state.level >= 5 ? "disabled" : ""} aria-label="난이도 높이기">+</button></div>
