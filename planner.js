@@ -3,6 +3,9 @@ import { isDue, recall, MASTERED_DAYS } from "./memory.js";
 import { addDays } from "./db.js";
 
 export const WORDS_PER_DAY = 20;
+// At most this many review words a day. The rest stay due and come first on the next days
+// (they are the ones whose memory is strongest today, so waiting a day costs them least).
+export const REVIEWS_PER_DAY = 50;
 export const PASSAGES_PER_DAY = 3; // reading passages; plus one 어법 (grammar) question a day
 export const GRAMMAR = "어법";
 // Review dates come from the word memory model (memory.js).
@@ -145,6 +148,7 @@ export function planDay({ day, state, passages, words, progress, events, usedPas
   const reviewIds = progress
     .filter((p) => isDue(p, day) && !relearnSet.has(p.word_id))
     .sort((a, b) => recall(a, day) - recall(b, day))
+    .slice(0, REVIEWS_PER_DAY) // weakest first; the rest wait for tomorrow
     .map((p) => p.word_id);
 
   return {
