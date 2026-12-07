@@ -8,6 +8,9 @@ export const WORDS_PER_DAY = 20;
 export const REVIEWS_PER_DAY = 50;
 export const PASSAGES_PER_DAY = 3; // reading passages; plus one 어법 (grammar) question a day
 export const GRAMMAR = "어법";
+// 정독: Claude-written passages built from words the student already learned, several questions
+// each. Never part of the daily reading set; the student may pick one instead of the analysis.
+export const DEEP = "정독";
 // Review dates come from the word memory model (memory.js).
 
 // Question types grouped so one day mixes different skills.
@@ -52,7 +55,7 @@ export function planDay({ day, state, passages, words, progress, events, usedPas
   const recentCutoff = addDays(day, -7);
   const retakes = (isGrammar) =>
     passages
-      .filter((p) => (p.qtype === GRAMMAR) === isGrammar && usedPassageIds.has(p.id))
+      .filter((p) => p.qtype !== DEEP && (p.qtype === GRAMMAR) === isGrammar && usedPassageIds.has(p.id))
       .filter((p) => !lastTry[p.id] || lastTry[p.id].day < recentCutoff)
       .sort((a, b) => {
         const wa = lastTry[a.id]?.correct === false ? 0 : 1, wb = lastTry[b.id]?.correct === false ? 0 : 1;
@@ -67,7 +70,7 @@ export function planDay({ day, state, passages, words, progress, events, usedPas
       .sort((a, b) => a.score - b.score)[0]?.p ?? retakes(true)[0];
 
   const scored = passages
-    .filter((p) => p.qtype !== GRAMMAR && !usedPassageIds.has(p.id))
+    .filter((p) => p.qtype !== GRAMMAR && p.qtype !== DEEP && !usedPassageIds.has(p.id))
     .map((p) => {
       const st = stats[p.qtype];
       const weak = st && st.n >= 2 && st.correct / st.n < 0.6 ? 0.6 : 0;
