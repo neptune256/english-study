@@ -1,5 +1,5 @@
 import { db, today, addDays, REMOTE } from "./db.js";
-import { planDay, nextLevels, GRAMMAR } from "./planner.js";
+import { planDay, nextLevels, GRAMMAR, DEEP } from "./planner.js";
 import { afterLearning, afterReview, afterExtraReview, reviewStage, recall, masteryLabel, MASTERED_DAYS } from "./memory.js";
 
 const $app = document.getElementById("app");
@@ -151,7 +151,7 @@ function leftover(d) {
   const words = ids.filter((id) => !(sum.wordsDone || []).includes(id)).length;
   const final = ids.length > 0 && !sum.finalDone;
   const reading = d.passage_ids.filter((id) => !(sum.readingDone || []).find((r) => r.id === id)).length;
-  const analysis = hasAnalysis(d) && !sum.analysis;
+  const analysis = lastStepLeft(d);
   return { words, final, reading, analysis, any: words > 0 || final || reading > 0 || analysis };
 }
 /** Panel: past days with unfinished work, newest first. */
@@ -165,7 +165,7 @@ function catchupPanel() {
     const parts = [
       l.words ? `단어 ${l.words}개` : l.final ? "단어 최종 점검" : "",
       l.reading ? `독해 ${l.reading}문제` : "",
-      l.analysis ? "지문 분석" : "",
+      l.analysis ? (deepFailed(d.summary) ? "지문 분석" : "지문 분석 또는 정독") : "",
     ].filter(Boolean);
     const here = d.day === DAY;
     return `<a class="cu-item ${here ? "here" : ""}" href="${dayLink(d.day)}">
@@ -212,7 +212,7 @@ function home() {
       <span class="num">${done ? "✓" : n}</span>
       <div><div class="step-title">${title}</div><div class="muted small">${detail}</div></div>
     </li>`;
-  const analysisLeft = hasAnalysis(s) && !sum.analysis ? 1 : 0;
+  const analysisLeft = lastStepLeft(s) ? 1 : 0;
   // Weekend: the weekly word test comes right after the review, until it is finished.
   const testOn = !CATCHUP && testOpen();
   const T = testOn ? testHost()?.summary.weekly : null; // started, not finished
@@ -231,11 +231,7 @@ function home() {
       ${testOn ? step(++n, "주간 테스트", `이번 주 단어 ${T?.ids.length || weeklyPick().length}문제 · 객관식${T?.results.length ? ` · ${T.results.length}문제 풀었음` : ""} · ${testWeek() === DAY ? "내일(일요일)까지" : "오늘까지"}`, false, next === "test") : ""}
       ${step(++n, "단어 외우기", groupsLeft ? `${wordMix(s)} · 남은 단어 ${groupsLeft}개 · 마지막에 최종 점검` : !s.word_ids.length ? "오늘은 새 단어가 없어요 (지난 지문 복습일)" : sum.finalDone ? `${wordMix(s)} 완료` : "최종 점검만 남았어요", !wordsLeft, next === "vocab")}
       ${step(++n, "독해 + 어법", `${readingSummary(s)} · 남은 문제 ${readLeft}개`, !readLeft, next === "reading")}
-      ${step(++n, "지문 분석", sum.analysis
-        ? `제출 완료 · 틀린 문제 ${(sum.analysis.passage_ids || [sum.analysis.passage_id]).length}개`
-        : !readLeft && !wrongIds(s).length
-          ? "틀린 문제가 없어서 분석은 쉬어요 👍"
-          : !readLeft ? `틀린 문제 ${wrongIds(s).length}개를 분석해서 PDF로 제출` : "독해·어법에서 틀린 문제를 분석해서 PDF로 제출", !analysisLeft, next === "analysis")}
+      ${step(++n, "지문 분석 또는 정독", lastStepText(s, readLeft), !analysisLeft, next === "analysis")}
     </ol>
     ${
       next
@@ -252,7 +248,7 @@ function home() {
     <button class="btn big wb-open" id="wordbook">📖 단어장 <span class="muted small">공부한 단어 ${Object.values(S.progressById).filter((p) => p.learned_on && S.wordById[p.word_id]).length}개 · 전체 ${S.words.length}개</span></button>
     </div>${catchupPanel()}</div>`);
   tap("#wordbook", () => wordbook());
-  tap("#go", () => (next === "review" ? review() : next === "test" ? weeklyTest() : next === "vocab" ? vocab() : next === "reading" ? reading() : analysis()));
+  tap("#go", () => (next === "review" ? review() : next === "test" ? weeklyTest() : next === "vocab" ? vocab() : next === "reading" ? reading() : lastStep()));
   tap("#extra", () => extraReview());
   tap("#todaypdf", () => printToday());
 }
@@ -282,8 +278,127 @@ const wrongIds = (set) => {
   const wrong = new Set((set.summary.readingDone || []).filter((r) => !r.correct).map((r) => r.id));
   return set.passage_ids.filter((id) => wrong.has(id) && S.passageById[id]);
 };
-/** Does this day (still) need an analysis? Before the reading is done we can't tell yet. */
-const hasAnalysis = (set) => (readingFinished(set) ? wrongIds(set).length > 0 : set.passage_ids.length > 0);
+/** Does this day have a last step (analysis or 정독)? Before the reading is done we can't tell yet. */
+const lastStepNeeded = (set) => (readingFinished(set) ? wrongIds(set).length > 0 : set.passage_ids.length > 0);
+
+// ───────────── last step: 지문 분석 or 정독 (the student picks one) ─────────────
+// 정독: a Claude-written passage (about 300 words) built from words the student already learned,
+// with 5 English questions that need the whole passage understood. Missing DEEP_FAIL or more of
+// them means the analysis has to be done as well. A day with no wrong answers skips both.
+const DEEP_FAIL = 2;
+const deepWrong = (sum) => (sum.deep?.results || []).filter((r) => !r.correct).length;
+const deepFailed = (sum) => Boolean(sum.deep?.done) && deepWrong(sum) >= DEEP_FAIL;
+const lastStepDone = (set) => Boolean(set.summary.analysis) || (Boolean(set.summary.deep?.done) && !deepFailed(set.summary));
+const lastStepLeft = (set) => lastStepNeeded(set) && !lastStepDone(set);
+/** The 정독 passage for this day: the one already opened, else the oldest one no day has used. */
+function deepFor(set) {
+  if (set.summary.deep?.id) return S.passageById[set.summary.deep.id] || null;
+  const used = new Set((S.allDaily || []).map((d) => d.summary?.deep?.id).filter(Boolean));
+  return S.passages.filter((p) => p.qtype === DEEP && !used.has(p.id)).sort((a, b) => a.id.localeCompare(b.id))[0] || null;
+}
+function lastStepText(s, readLeft) {
+  const sum = s.summary;
+  const dw = sum.deep?.done ? `정독 ${sum.deep.results.length - deepWrong(sum)}/${sum.deep.results.length} 정답` : "";
+  if (sum.analysis) return `${dw ? dw + " · " : ""}분석 제출 완료 · 틀린 문제 ${(sum.analysis.passage_ids || [sum.analysis.passage_id]).length}개`;
+  if (deepFailed(sum)) return `${dw} · 2개 이상 틀려서 지문 분석도 해야 해요`;
+  if (sum.deep?.done) return `${dw} · 완료`;
+  if (readLeft) return "독해·어법을 다 풀면 지문 분석과 정독 지문 중 하나를 골라요";
+  if (!wrongIds(s).length) return "🎉 독해·어법을 다 맞혀서 오늘은 분석도 정독도 쉬어요";
+  return `틀린 문제 ${wrongIds(s).length}개 분석(PDF 제출) 또는 정독 지문 1개 중 하나 고르기`;
+}
+
+function lastStep() {
+  const sum = S.set.summary;
+  if (deepFailed(sum)) return analysis();
+  const n = wrongIds(S.set).length;
+  const deep = deepFor(S.set);
+  screen(`
+    <div class="bar"><span>마지막 단계 · 하나 고르기</span></div>
+    <div class="card">
+      <h2>지문 분석과 정독 중 하나를 골라요</h2>
+      <p class="muted small">오늘 독해·어법에서 ${n}개를 틀렸어요. 둘 중 하나만 끝내면 오늘 공부가 끝나요.</p>
+    </div>
+    <div class="notice-box">⚠ <b>정독 지문</b>을 고르면, 5문제 중 <b>2개 이상 틀릴 때 지문 분석도 해야 해요.</b><br>
+      정독 문제는 글 전체를 정확히 해석해야 풀 수 있어요. 답만 찾지 말고 한 문장씩 이해하면서 읽어요.</div>
+    <div class="pick-grid">
+      <button class="pick-card" id="pick-analysis">
+        <div class="pick-emoji">📝</div><div class="pick-title">지문 분석</div>
+        <div class="muted small">틀린 문제 ${n}개를 분석하고 해석까지 써서 PDF로 제출해요.</div>
+      </button>
+      <button class="pick-card" id="pick-deep" ${deep ? "" : "disabled"}>
+        <div class="pick-emoji">📖</div><div class="pick-title">정독 지문${sum.deep?.id ? " · 이어서" : ""}</div>
+        <div class="muted small">${deep
+          ? "지금까지 외운 단어로 만든 약 300단어 영어 글 1개 + 영어 문제 5개 (15~20분)"
+          : "정독 지문을 준비하는 중이에요. 오늘은 지문 분석을 해 주세요."}</div>
+      </button>
+    </div>
+    <button class="btn big" id="back">나중에 할게요</button>`);
+  tap("#back", () => home());
+  tap("#pick-analysis", () => analysis());
+  tap("#pick-deep", (el) => !el.disabled && deepReading(deep));
+}
+
+async function deepReading(p) {
+  const sum = S.set.summary;
+  if (!sum.deep?.id) {
+    sum.deep = { id: p.id, started: new Date().toISOString() }; // this passage now belongs to this day
+    await saveSet();
+  }
+  const results = await readPassage(p, "정독 지문", "deep");
+  sum.deep = { ...sum.deep, results, done: true, at: new Date().toISOString() };
+  await saveSet();
+  const wrong = deepWrong(sum);
+  const right = results.length - wrong;
+  if (wrong >= DEEP_FAIL) {
+    screen(`<div class="card center">
+      <div class="pick-emoji">📝</div>
+      <h2>정독 ${right} / ${results.length} 정답</h2>
+      <p>${wrong}개를 틀려서 오늘은 <b>지문 분석도 해야 해요.</b></p>
+      <p class="muted small">독해·어법에서 틀린 문제를 분석해서 PDF로 제출하면 오늘 공부가 끝나요.</p>
+      <button class="btn primary big" id="go">지문 분석하러 가기</button>
+      <button class="btn big" id="later">나중에 할게요</button></div>`);
+    tap("#go", () => analysis());
+    tap("#later", () => home());
+  } else {
+    screen(`<div class="card center celebrate">
+      <div class="pick-emoji">${wrong ? "👏" : "🏆"}</div>
+      <h2>정독 ${right} / ${results.length} 정답!</h2>
+      <p>${wrong ? "글을 잘 이해했어요." : "완벽해요! 글을 정확히 이해했어요."} 오늘 공부 끝이에요.</p>
+      <button class="btn primary big" id="go">홈으로</button></div>`);
+    confetti();
+    tap("#go", () => home());
+  }
+}
+
+/** A short burst of falling confetti over the current screen. */
+function confetti() {
+  const box = document.createElement("div");
+  box.className = "confetti";
+  const colors = ["#f94144", "#f3722c", "#f9c74f", "#90be6d", "#43aa8b", "#577590", "#c77dff"];
+  for (let i = 0; i < 90; i++) {
+    const c = document.createElement("i");
+    c.style.left = Math.random() * 100 + "%";
+    c.style.background = colors[i % colors.length];
+    c.style.animationDelay = Math.random() * 0.8 + "s";
+    c.style.animationDuration = 2.2 + Math.random() * 1.6 + "s";
+    c.style.transform = `rotate(${Math.random() * 360}deg)`;
+    box.appendChild(c);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 4800);
+}
+
+/** Every reading and grammar answer right: no analysis and no 정독 today. */
+function allCorrect() {
+  screen(`<div class="card center celebrate">
+    <div class="pick-emoji">🎉</div>
+    <h2>독해·어법 모두 정답!</h2>
+    <p>다 맞혔으니 오늘은 <b>지문 분석도, 정독도 안 해도 돼요.</b></p>
+    <p class="muted small">정확하게 읽었다는 뜻이에요. 푹 쉬어요!</p>
+    <button class="btn primary big" id="go">좋아요</button></div>`);
+  confetti();
+  tap("#go", () => home());
+}
 
 function analysis() {
   const ids = wrongIds(S.set);
@@ -296,6 +411,7 @@ function analysis() {
   screen(`
     <div class="bar"><span>지문 분석 · 틀린 문제 ${ids.length}개</span></div>
     <div class="card">
+      ${deepFailed(S.set.summary) ? `<p class="notice-box">정독에서 ${deepWrong(S.set.summary)}개를 틀려서 지문 분석도 해야 해요.</p>` : ""}
       <h2>틀린 문제를 분석해 보세요</h2>
       <p class="muted small">채점은 없어요. 선생님이 수업 때 함께 봐요. 틀린 문제 ${ids.length}개를 PDF 하나로 제출해요.</p>
       <div class="options">${passages.map((p) => {
@@ -440,7 +556,8 @@ function readingSummary(s) {
 function resultLine() {
   const r = S.set.summary.readingDone;
   const read = r.filter((x) => !isGrammar(x.id)), gram = r.filter((x) => isGrammar(x.id));
-  return `<p>독해 ${read.filter((x) => x.correct).length} / ${read.length} 정답${gram.length ? ` · 어법 ${gram[0].correct ? "정답" : "오답"}` : ""}</p>
+  const dp = S.set.summary.deep;
+  return `<p>독해 ${read.filter((x) => x.correct).length} / ${read.length} 정답${gram.length ? ` · 어법 ${gram[0].correct ? "정답" : "오답"}` : ""}${dp?.done ? ` · 정독 ${dp.results.length - deepWrong(S.set.summary)} / ${dp.results.length}` : ""}</p>
     <p class="muted small">내일 다시 만나요.</p>`;
 }
 
@@ -1509,10 +1626,16 @@ async function reading() {
     await saveSet();
   }
   if (!S.set.reading_done_at) await finishDay();
+  if (ids.length && readingFinished(S.set) && !wrongIds(S.set).length) return allCorrect();
   home();
 }
 
 function renderBody(p) {
+  if (p.qtype === DEEP) {
+    // 정독: paragraph numbers (questions point to them), no word help while reading.
+    return esc(p.body).replace(/\{u\}/g, "<u>").replace(/\{\/u\}/g, "</u>")
+      .split(/\n{2,}/).map((x, i) => `<p><span class="pnum">${i + 1}</span>${x.replace(/\n/g, "<br>")}</p>`).join("");
+  }
   // Today's words in the passage: tap to see the meaning.
   let html = esc(p.body)
     .replace(/\{u\}/g, "<u>").replace(/\{\/u\}/g, "</u>")
@@ -1527,7 +1650,7 @@ function renderBody(p) {
   return html;
 }
 
-function readPassage(p, label) {
+function readPassage(p, label, kind = "reading") {
   return new Promise((resolve) => {
     const results = [];
     const t0 = Date.now();
@@ -1543,7 +1666,7 @@ function readPassage(p, label) {
       </div>
       ${qs.map((q, qi) => `
         <div class="card qblock" data-q="${qi}">
-          ${qs.length > 1 ? `<div class="instr">${esc(q.stem || "")}</div>` : ""}
+          ${qs.length > 1 ? `<div class="instr">${kind === "deep" ? `<b>Q${q.qnum}.</b> ` : ""}${esc(q.stem || "").replace(/\n/g, "<br>")}</div>` : ""}
           ${q.choices.every((c) => CIRCLED.includes(c.trim()))
             ? `<div class="choices nums">${q.choices.map((c, i) => `<button class="opt choice num" data-q="${qi}" data-i="${i + 1}">${CIRCLED[i]}</button>`).join("")}</div>`
             : `<div class="choices">${q.choices.map((c, i) => `<button class="opt choice" data-q="${qi}" data-i="${i + 1}"><span class="n">${CIRCLED[i]}</span>${esc(c)}</button>`).join("")}</div>`}
@@ -1584,9 +1707,19 @@ function readPassage(p, label) {
           ${q.point ? `<div class="point">어법 포인트 · <b>${esc(q.point)}</b></div>` : ""}
           <details class="expl" ${ok && !q.point ? "" : "open"}><summary>풀이 보기</summary><p>${esc(q.explanation)}</p></details>`;
         results.push({ id: p.id, qnum: q.qnum, pick, answer: q.answer, correct: ok, ms });
-        ev.push({ day: DAY, kind: "reading", passage_id: p.id, qnum: q.qnum, correct: ok, answer: String(pick), ms });
+        ev.push({ day: DAY, kind, passage_id: p.id, qnum: q.qnum, correct: ok, answer: String(pick), ms });
       });
       await db.logEvents(ev);
+      if (kind === "deep") {
+        // After grading: the learned words used in the passage, and the full translation.
+        const ws = p.words.map((w) => S.wordById[w.id]).filter(Boolean);
+        const extra = document.createElement("div");
+        extra.className = "card";
+        extra.innerHTML = `
+          ${ws.length ? `<h2>이 글에 나온 외운 단어</h2><div class="deep-words">${ws.map((w) => `<span><b>${esc(w.word)}</b> ${esc(w.meaning)}</span>`).join("")}</div>` : ""}
+          ${p.translation?.text ? `<details class="expl"><summary>전체 해석 보기</summary>${esc(p.translation.text).split(/\n{2,}/).map((x, i) => `<p><span class="pnum">${i + 1}</span>${x}</p>`).join("")}</details>` : ""}`;
+        $app.appendChild(extra);
+      }
       const next = document.createElement("button");
       next.className = "btn primary big";
       next.textContent = "다음";
