@@ -1,5 +1,5 @@
 import { db, today, addDays, REMOTE } from "./db.js";
-import { typeStats, PASSAGES_PER_DAY, GRAMMAR } from "./planner.js";
+import { typeStats, PASSAGES_PER_DAY, GRAMMAR, DEEP } from "./planner.js";
 import { recall, masteryLabel, isDue, MASTERED_DAYS } from "./memory.js";
 
 const DAY = new URLSearchParams(location.search).get("day") || today(); // ?day= to preview another date
@@ -18,6 +18,11 @@ const stageKo = (s) => (s?.startsWith("final:") ? "최종 점검(" + (STAGE_KO[s
 const mins = (ms) => Math.max(1, Math.round(ms / 60000)) + "분";
 
 let D;
+// 정독 (deep reading): the student's choice instead of the analysis; 2+ wrong of 5 → analysis too.
+const DEEP_FAIL = 2;
+const deepOf = (d) => (d.summary?.deep?.id ? { ...d.summary.deep, p: D.passageById[d.summary.deep.id], results: d.summary.deep.results || [] } : null);
+const deepRight = (dp) => dp.results.filter((r) => r.correct).length;
+const deepUsed = () => new Set(D.daily.map((d) => d.summary?.deep?.id).filter(Boolean));
 
 async function load() {
   const [state, daily, events, progress, passages, words, submissions] = await Promise.all([
@@ -46,7 +51,9 @@ function streak() {
 function render() {
   const used = new Set(D.daily.flatMap((d) => d.passage_ids));
   const unused = D.passages.filter((p) => !used.has(p.id));
-  const poolLeft = unused.filter((p) => p.qtype !== GRAMMAR).length;
+  const poolLeft = unused.filter((p) => p.qtype !== GRAMMAR && p.qtype !== DEEP).length;
+  const usedDeep = deepUsed();
+  const deepLeft = D.passages.filter((p) => p.qtype === DEEP && !usedDeep.has(p.id)).length;
   const grammarLeft = unused.filter((p) => p.qtype === GRAMMAR).length;
   const daysLeft = Math.min(Math.floor(poolLeft / PASSAGES_PER_DAY), grammarLeft);
   const learned = D.progress.filter((p) => p.learned_on).length;
@@ -84,7 +91,7 @@ function render() {
     <div id="weekly">${weeklySection()}</div>
 
     <h2>지문 창고 <span class="muted small">아직 학생에게 내지 않은 지문 · 매일 독해 ${PASSAGES_PER_DAY}개 + 어법 1개씩 씁니다</span></h2>
-    ${stockSection(unused, poolLeft, grammarLeft, daysLeft, runout)}
+    ${stockSection(unused, poolLeft, grammarLeft, daysLeft, runout, deepLeft)}
 
     <h2>날짜별 기록</h2>
     ${dailyTable()}
@@ -228,7 +235,13 @@ function dayWork(day) {
       note: T.results.length ? `${right}/${T.results.length} 정답` : "",
     });
   }
-  if (needsAnalysis) parts.push({ name: "지문 분석 PDF", done: s.analysis ? 1 : 0, total: 1, ok: Boolean(s.analysis), note: s.analysis ? "제출함" : "" });
+  // Last step: the analysis or a 정독 passage (2+ wrong in 정독 → the analysis as well).
+  const dp = deepOf(d);
+  const deepDone = Boolean(dp?.done), deepBad = deepDone && dp.results.length - deepRight(dp) >= DEEP_FAIL;
+  if (dp) parts.push({ name: "정독 지문", done: dp.results.length, total: 5, ok: deepDone, note: deepDone ? `${deepRight(dp)}/${dp.results.length} 정답${deepBad ? " · 분석도 해야 함" : ""}` : "푸는 중" });
+  if (s.analysis || deepBad) parts.push({ name: "지문 분석 PDF", done: s.analysis ? 1 : 0, total: 1, ok: Boolean(s.analysis), note: s.analysis ? "제출함" : "" });
+  else if (needsAnalysis && !deepDone && !dp) parts.push({ name: "지문 분석 또는 정독", done: 0, total: 1, ok: false, note: readAll ? "" : "독해 후 학생이 고름" });
+  else if (!needsAnalysis && readAll && d.passage_ids.length) parts.push({ name: "분석·정독", done: 1, total: 1, ok: true, note: "독해·어법 다 맞혀서 쉬는 날 🎉" });
   const started = parts.some((p) => p.done > 0) || ev.length > 0;
   const status = parts.every((p) => p.ok) ? "done" : started ? "part" : "none";
   return { day, opened: true, status, parts, ms: ev.reduce((a, e) => a + (e.ms || 0), 0), analysis: s.analysis };
@@ -282,8 +295,8 @@ function homeworkSection() {
     <div class="hw-strip">${dots.join("")}</div>`;
 }
 
-function stockSection(unused, poolLeft, grammarLeft, daysLeft, runout) {
-  const reading = unused.filter((p) => p.qtype !== GRAMMAR);
+function stockSection(unused, poolLeft, grammarLeft, daysLeft, runout, deepLeft) {
+  const reading = unused.filter((p) => p.qtype !== GRAMMAR && p.qtype !== DEEP);
   const bands = [
     { name: "쉬움 1~1.5", lo: 1, hi: 1.5 }, { name: "보통 2~2.5", lo: 2, hi: 2.5 },
     { name: "어려움 3~3.5", lo: 3, hi: 3.5 }, { name: "최상 4~5", lo: 4, hi: 5 },
@@ -297,6 +310,7 @@ function stockSection(unused, poolLeft, grammarLeft, daysLeft, runout) {
   return `<div class="stock">
     <div class="kpi ${readDays <= 5 ? "warn" : ""}"><div class="v">${poolLeft}개</div><div class="l">남은 독해 지문 · ${readDays}일분</div></div>
     <div class="kpi ${grammarLeft <= 5 ? "warn" : ""}"><div class="v">${grammarLeft}개</div><div class="l">남은 어법 문제 · ${grammarLeft}일분</div></div>
+    <div class="kpi ${deepLeft <= 1 ? "warn" : ""}"><div class="v">${deepLeft}개</div><div class="l">남은 정독 지문 · 학생이 고를 때만 씀 (5개씩 보충)</div></div>
     <div class="kpi ${daysLeft <= 5 ? "warn" : ""}"><div class="v">${runout.slice(5).replace("-", "/")}</div><div class="l">예상 소진일 (매일 공부할 때)</div></div>
     <div class="kpi"><div class="v">${D.passages.length}개</div><div class="l">전체 보유${lastAdded ? ` · 최근 보충 ${new Date(lastAdded).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul" })}` : ""}</div></div>
   </div>
@@ -576,13 +590,14 @@ function dailyTable() {
         const p = D.passageById[id];
         return `${r ? `<span class="ox ${r.correct ? "o" : "x"}">${r.correct ? "O" : "X"}</span>` : "·"} <span class="small">${esc(p?.qtype)}</span>`;
       }).join(" &nbsp; ")}</td>
+      <td>${deepOf(d)?.done ? `${deepRight(deepOf(d))}/${deepOf(d).results.length}` : deepOf(d) ? "푸는 중" : "–"}</td>
       <td>${d.summary.analysis ? `<button class="btn open-pdf" data-path="${esc(d.summary.analysis.path)}">PDF</button>` : "–"}</td>
       <td>${d.level_at_start}${st ? ` → ${st.levelAfter}` : ""}</td>
       <td>${ms ? mins(ms) : "–"}</td>
     </tr>`;
   });
   return `<div class="tbl-wrap"><table>
-    <tr><th>날짜</th><th>단어 (완료 · 첫 시도 정답률)</th><th>복습</th><th>독해</th><th>분석</th><th>수준</th><th>소요</th></tr>
+    <tr><th>날짜</th><th>단어 (완료 · 첫 시도 정답률)</th><th>복습</th><th>독해</th><th>정독</th><th>분석</th><th>수준</th><th>소요</th></tr>
     ${rows.join("")}</table></div>`;
 }
 
@@ -615,17 +630,33 @@ function showDay(day) {
       <button class="btn" id="tr-pdf">해석 PDF 만들기</button></span></div>
     <div class="two">
       <div><div class="tbl-wrap"><table><tr><th>단어</th><th>뜻</th><th>오답</th></tr>${wordRows.join("")}</table></div></div>
-      <div class="card">${passages.join("")}</div>
+      <div class="card">${passages.join("")}${deepDetail(d)}</div>
     </div>`;
   $app.querySelector("#class-pdf").addEventListener("click", () => printClass(day));
   $app.querySelector("#tr-pdf").addEventListener("click", () => printTranslation(day));
+}
+
+/** The day's 정독 passage: the text once, then each question with the student's answer. */
+function deepDetail(d) {
+  const dp = deepOf(d);
+  if (!dp?.p) return "";
+  const p = dp.p;
+  return `<details class="p"><summary><b>${esc(p.source)}</b> · ${dp.done ? `${deepRight(dp)}/${dp.results.length} 정답` : "푸는 중"}</summary>
+    <div class="pbody">${esc(p.body.replace(/\{\/?u\}/g, "")).split(/\n{2,}/).map((x, i) => `<p>[${i + 1}] ${x}</p>`).join("")}</div>
+    ${p.questions.map((q) => {
+      const r = dp.results.find((x) => x.qnum === q.qnum);
+      return `<p class="small"><b>Q${q.qnum}. ${esc(q.stem)}</b> ${r ? `· 학생 ${CIRCLED[r.pick - 1]} / 정답 ${CIRCLED[q.answer - 1]} <span class="ox ${r.correct ? "o" : "x"}">${r.correct ? "O" : "X"}</span>` : ""}</p>
+        <ol class="small">${q.choices.map((c, i) => `<li ${i + 1 === q.answer ? 'class="o"' : ""}>${esc(c)}</li>`).join("")}</ol>
+        <p class="small muted">${esc(q.explanation)}</p>`;
+    }).join("")}
+  </details>`;
 }
 
 // ───────────── translation handout: each passage in English, then its Korean translation ─────────────
 function printTranslation(day) {
   const d = D.daily.find((x) => x.day === day);
   if (!d) return;
-  const ps = d.passage_ids.map((id) => D.passageById[id]).filter(Boolean);
+  const ps = [...d.passage_ids, d.summary?.deep?.id].filter(Boolean).map((id) => D.passageById[id]).filter(Boolean);
   const plain = (t) => esc((t || "").replace(/\{\/?u\}/g, "")).replace(/_{3,}/g, "_____");
   const paras = (t) => t.split(/\n{2,}/).map((x) => `<p>${x.replace(/\n/g, "<br>")}</p>`).join("");
   const missing = ps.filter((p) => !p.translation?.text).length;
@@ -662,7 +693,7 @@ function printTranslation(day) {
           </div>`
         : "";
       return `<section class="tr-p">
-        <div class="pc-qhead"><b>${i + 1}. ${esc(p.qtype)}</b> <span class="pg">${esc(p.source)} · 정답 ${CIRCLED[q.answer - 1]}</span></div>
+        <div class="pc-qhead"><b>${i + 1}. ${esc(p.qtype)}</b> <span class="pg">${esc(p.source)} · 정답 ${p.qtype === DEEP ? p.questions.map((x) => `Q${x.qnum} ${CIRCLED[x.answer - 1]}`).join(" ") : CIRCLED[q.answer - 1]}</span></div>
         <div class="tr-en">
           ${p.box ? `<div class="given">${bold(plain(p.box)).replace(/\n/g, "<br>")}</div>` : ""}
           ${paras(bold(plain(p.body)))}
@@ -673,7 +704,7 @@ function printTranslation(day) {
             ? `${tr.box ? `<div class="given">${esc(tr.box).replace(/\n/g, "<br>")}</div>` : ""}${paras(esc(tr.text))}`
             : `<p class="pg">이 지문의 해석은 아직 준비되지 않았어요.</p>`}
         </div>
-        ${engChoices && tr.choices?.length ? `<table class="tr-ch">${q.choices.map((c, j) => `
+        ${p.qtype !== DEEP && engChoices && tr.choices?.length ? `<table class="tr-ch">${q.choices.map((c, j) => `
           <tr class="${j + 1 === q.answer ? "ans" : ""}"><td>${CIRCLED[j]}</td><td>${esc(c)}</td><td>${esc(tr.choices[j] || "")}</td></tr>`).join("")}</table>` : ""}
         ${wordBox}
       </section>`;
@@ -717,6 +748,7 @@ function printClass(day) {
     const p = D.passageById[id];
     return `${no ? `${no}번 ` : ""}${esc(p ? `${p.qtype}` : id)}`;
   }).join(" · ");
+  const dp = deepOf(d);
   const grammarNo = analysis ? 4 : 3;
   const choicesHtml = (q) => {
     const symbolsOnly = q.choices.every((c, i) => c.trim() === CIRCLED[i]); // 어법·무관: marks are in the text
@@ -777,6 +809,12 @@ function printClass(day) {
         ${choicesHtml(q)}
       </section>`).join("")}
 
+    ${dp?.p ? `<h2 class="pc-h">2-1. 정독 지문 <span class="pg">${esc(dp.p.source)}${dp.done ? ` · 학생 ${deepRight(dp)}/${dp.results.length} 정답` : ""}</span></h2>
+      <section class="pc-q">
+        <div class="pbody">${printBody(dp.p.body)}</div>
+        ${dp.p.questions.map((q) => `<div class="pc-qhead"><b>Q${q.qnum}.</b> ${esc(q.stem).replace(/\n/g, "<br>")}</div>${choicesHtml(q)}`).join("")}
+      </section>` : ""}
+
     ${analysis ? `<div class="an-page">
       <h2 class="pc-h">3. 학생이 분석한 틀린 문제 <span class="pg">${anLabel}</span></h2>
       <div id="an-pages"><p class="pg" id="an-status">학생이 제출한 분석 PDF를 불러오는 중…</p></div>
@@ -798,6 +836,15 @@ function printClass(day) {
           ${p.qtype === GRAMMAR ? `<div><b>해설 (선택지별)</b></div>${perChoice(q.explanation)}` : `<div class="pc-expl"><b>해설</b> ${esc(q.explanation)}</div>`}
           ${p.answer_verified ? "" : `<div class="pg">※ 정답·해설은 Claude가 직접 풀어 만든 것으로, 아직 선생님 검증 전입니다.</div>`}
         </section>`).join("")}
+      ${dp?.p ? `<section class="pc-a">
+        <div class="pc-qhead"><b>정독 지문 정답</b> <span class="pg">${esc(dp.p.source)}</span></div>
+        ${dp.p.questions.map((q) => {
+          const r = dp.results.find((x) => x.qnum === q.qnum);
+          return `<div><b>Q${q.qnum}. 정답 ${CIRCLED[q.answer - 1]}</b> <span class="pg">${r ? `학생 ${CIRCLED[r.pick - 1]} ${r.correct ? "(맞음)" : "(틀림)"}` : "학생 안 풂"}</span></div>
+            <div class="pc-expl">${esc(q.explanation)}</div>`;
+        }).join("")}
+        <div class="pg">※ 정독 지문과 문제는 Claude가 학생이 외운 단어로 만든 것입니다.</div>
+      </section>` : ""}
       ${grammar.map(({ p }) => `
         <section class="pc-a">
           <div class="pc-qhead"><b>어법 수업 연습 문제 정답</b> <span class="pg">${esc(p.lesson.title)}</span></div>
@@ -875,7 +922,7 @@ function typeTable() {
 }
 
 function bank() {
-  const used = new Set(D.daily.flatMap((d) => d.passage_ids));
+  const used = new Set([...D.daily.flatMap((d) => d.passage_ids), ...deepUsed()]);
   return `<div class="card">${D.passages.map((p) => p.questions.map((q) => `
     <details class="p"><summary>${esc(p.source)} · ${esc(p.qtype)} · 난이도 ${p.difficulty} · 정답 ${CIRCLED[q.answer - 1]}
       ${used.has(p.id) ? `<span class="pill">출제됨</span>` : ""}${p.answer_verified ? "" : `<span class="pill warn">검증 필요</span>`}</summary>
