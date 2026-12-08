@@ -1,6 +1,6 @@
 import { db, today, addDays, REMOTE } from "./db.js";
-import { planDay, nextLevels, GRAMMAR, DEEP } from "./planner.js";
-import { afterLearning, afterReview, afterExtraReview, reviewStage, recall, masteryLabel, MASTERED_DAYS } from "./memory.js";
+import { planDay, nextLevels, pickBasic, GRAMMAR, DEEP } from "./planner.js";
+import { afterLearning, afterReview, afterExtraReview, reviewStage, recall, masteryLabel, MASTERED_DAYS, RETIRE_DAYS } from "./memory.js";
 
 const $app = document.getElementById("app");
 const DAY = new URLSearchParams(location.search).get("day") || today(); // ?day= for testing
@@ -19,6 +19,9 @@ const STAGES = [
   { key: "cloze", label: "빈칸 채우기" },
   { key: "sense", label: "여러 뜻 구별" }, // only words that have senses
 ];
+// 기본 단어 (VOCA 5000, summary.basicIds): their own group after the others, with only these
+// stages and no final check. On the 익히기 card they can be marked "이미 알아요" and leave study.
+const BASIC_STAGES = ["card", "recall", "match"];
 const FINAL_KINDS = ["listen", "synonym", "word"]; // mixed retrieval for the final check
 const GROUP = 10;
 const MATCH_SIZE = 5; // pairs per matching board
@@ -96,6 +99,16 @@ async function load() {
   }
   S.set = set;
   if (dropLearnedElsewhere(set)) await saveSet();
+  // A set planned without basic words (before they existed, or while none were loaded): add today's
+  // basic words if the words aren't finished.
+  if (!CATCHUP && !set.summary.basicIds?.length && !set.summary.finalDone) {
+    const ids = pickBasic({ words, progress, exclude: set.word_ids });
+    if (ids.length) {
+      set.summary.basicIds = ids;
+      set.word_ids = [...set.word_ids, ...ids];
+      await saveSet();
+    }
+  }
   home();
 }
 
@@ -536,9 +549,24 @@ function resumeNote(sum) {
 
 const isGrammar = (id) => S.passageById[id]?.qtype === GRAMMAR;
 const isRelearn = (id) => (S.set.summary.relearnIds || []).includes(id);
+const isBasic = (id) => (S.set.summary.basicIds || []).includes(id);
 function wordMix(s) {
   const m = s.word_ids.filter(isRelearn).length;
-  return `새 단어 ${s.word_ids.length - m}개${m ? ` + 다시 배우기 ${m}개` : ""}`;
+  const b = s.word_ids.filter(isBasic).length;
+  return `새 단어 ${s.word_ids.length - m - b}개${m ? ` + 다시 배우기 ${m}개` : ""}${b ? ` + 기본 단어 ${b}개` : ""}`;
+}
+
+/** "이미 알아요" on a basic word: counts as fully learned, never studied or reviewed again. */
+async function markKnown(w) {
+  const row = {
+    word_id: w.id, learned_on: DAY, last_review: DAY, drill_score: 1, stability: RETIRE_DAYS, ease: 3,
+    reps: 0, lapses: 0, correct: 0, wrong: 0, next_review: null, box: 5,
+  };
+  S.progressById[w.id] = row;
+  await db.saveProgress([row]);
+  const sum = S.set.summary;
+  sum.knownIds = [...new Set([...(sum.knownIds || []), w.id])];
+  if (!sum.wordsDone.includes(w.id)) sum.wordsDone.push(w.id);
 }
 
 /** Progress row after studying a word in full today. Relearned words keep their history. */
@@ -732,12 +760,12 @@ function wordbook() {
       <button class="wb-tab ${WB.tab === "new" ? "on" : ""}" data-tab="new">아직 안 배운 단어 ${S.words.length - learnedN}</button>
     </div>
     <input class="wb-search" id="wb-q" type="search" placeholder="단어나 뜻으로 찾기" value="${esc(WB.q)}" autocomplete="off" autocapitalize="off" spellcheck="false" />
-    ${list.length ? `<button class="btn primary big" id="wb-study">떠올리기로 외우기 · ${WB.q ? "찾은 단어" : WB.tab === "learned" ? "공부한 단어" : "안 배운 단어"} ${list.length}개 <span class="small">(${Math.min(WB_ROUND, list.length)}개씩)</span></button>` : ""}
+    ${list.length ? `<button class="btn primary big" id="wb-study">떠올리기로 외우기 · ${WB.q ? `찾은 단어 ${list.length}개` : WB.tab === "learned" ? `모든 날의 단어 랜덤 · 약한 단어 먼저` : `안 배운 단어 ${list.length}개`} <span class="small">(${Math.min(WB_ROUND, list.length)}개씩)</span></button>` : ""}
     <div class="wb-list">${rows.join("") || `<p class="muted center">${WB.q ? "찾는 단어가 없어요." : WB.tab === "learned" ? "아직 공부한 단어가 없어요." : "모든 단어를 공부했어요!"}</p>`}</div>`;
   tap("#wb-home", () => home());
   tap(".wb-tab", (el) => { WB.tab = el.dataset.tab; wordbook(); window.scrollTo(0, 0); });
   tap(".wb-row", (el) => wordbookCard(list, Number(el.dataset.i)));
-  tap("#wb-study", () => wordbookStudy(list.map((w) => w.id)));
+  tap("#wb-study", () => wordbookStudy(WB.tab === "learned" && !WB.q.trim() ? weakShuffle(list) : list.map((w) => w.id)));
   tap(".wb-day-go", (el) =>
     wordbookStudy(list.filter((w) => S.progressById[w.id]?.learned_on === el.dataset.day).map((w) => w.id)));
   const input = $app.querySelector("#wb-q");
@@ -781,6 +809,25 @@ function wordbookCard(list, i) {
   });
   tap("#wb-prev", () => i > 0 && wordbookCard(list, i - 1));
   tap("#wb-next", () => i < list.length - 1 && wordbookCard(list, i + 1));
+}
+
+/**
+ * Learned words in a random order that favors weak ones: a word's chance to come early grows with
+ * how faded it is today, how often it was missed in review, and a weak first day. Mastered words
+ * rarely come up. (Weighted shuffle: key = random^(1/weight), largest first.)
+ */
+function weakShuffle(list) {
+  const weight = (w) => {
+    const p = S.progressById[w.id];
+    if (!p) return 1;
+    if ((p.stability ?? 0) >= MASTERED_DAYS) return 0.05;
+    const R = recall(p, DAY);
+    return 0.2 + (1 - R) * 6 + Math.min(4, p.lapses || 0) * 0.8 + (1 - (p.drill_score ?? 0.7)) * 2 + (p.stability < 7 ? 0.5 : 0);
+  };
+  return list
+    .map((w) => ({ id: w.id, k: Math.pow(Math.random(), 1 / weight(w)) }))
+    .sort((a, b) => b.k - a.k)
+    .map((x) => x.id);
 }
 
 // Word book study: the same "떠올리기" as the daily lesson (see the word, say the meaning,
@@ -864,7 +911,7 @@ function weeklyPick() {
   for (const e of S.events || [])
     if (e.day >= from && e.day <= to && e.word_id && (e.kind === "review" || (e.kind === "drill" && e.first_try)) && !e.correct)
       wrong[e.word_id] = (wrong[e.word_id] || 0) + 1;
-  const rows = Object.values(S.progressById).filter((p) => p.learned_on >= from && p.learned_on <= to && S.wordById[p.word_id]);
+  const rows = Object.values(S.progressById).filter((p) => p.learned_on >= from && p.learned_on <= to && S.wordById[p.word_id] && (p.stability ?? 0) < MASTERED_DAYS);
   const scored = rows.map((p) => {
     const R = recall(p, DAY), q = p.drill_score ?? 0.7, lapses = p.lapses || 0, wr = wrong[p.word_id] || 0;
     return {
@@ -980,11 +1027,15 @@ async function vocab() {
     let pos = sum.vocabPos;
     const posOk = pos && pos.groupIds.every((id) => left.some((w) => w.id === id)) && STAGES.some((s) => s.key === pos.stage);
     if (!posOk) pos = null;
-    const group = pos ? pos.groupIds.map((id) => S.wordById[id]) : left.slice(0, GROUP);
+    // Basic words never share a group with the others (they come last in word_ids).
+    const basicGroup = pos ? isBasic(pos.groupIds[0]) : isBasic(left[0].id);
+    let group = pos ? pos.groupIds.map((id) => S.wordById[id]) : left.filter((w) => isBasic(w.id) === basicGroup).slice(0, GROUP);
     const groupNo = Math.floor((todays.length - left.length) / GROUP) + 1;
-    const startStage = pos ? STAGES.findIndex((s) => s.key === pos.stage) : 0;
-    for (let si = startStage; si < STAGES.length; si++) {
-      const st = STAGES[si];
+    const stages = basicGroup ? STAGES.filter((s) => BASIC_STAGES.includes(s.key)) : STAGES;
+    const startStage = pos ? Math.max(0, stages.findIndex((s) => s.key === pos.stage)) : 0;
+    for (let si = startStage; si < stages.length; si++) {
+      if (!group.length) break; // every basic word marked "이미 알아요"
+      const st = stages[si];
       const resuming = pos && si === startStage;
       let missed = resuming && pos.missed ? { ...pos.missed } : {}; // item -> misses in this stage
       const save = (queue, tried, done) => {
@@ -998,7 +1049,7 @@ async function vocab() {
         const boards = Math.ceil(group.length / MATCH_SIZE);
         for (let b = 0; b < boards; b++) {
           const part = group.slice(b * MATCH_SIZE, (b + 1) * MATCH_SIZE);
-          const res = await match(part, `${groupNo}/${groups}묶음 · ${st.label}${boards > 1 ? ` ${b + 1}/${boards}` : ""}`);
+          const res = await match(part, `${basicGroup ? "기본 단어" : `${groupNo}/${groups}묶음`} · ${st.label}${boards > 1 ? ` ${b + 1}/${boards}` : ""}`);
           await db.logEvents(part.map((w) => ({
             day: DAY, kind: "drill", stage: "match", word_id: w.id, correct: !res[w.id].mistakes, first_try: true, ms: res[w.id].ms,
           })));
@@ -1021,11 +1072,15 @@ async function vocab() {
         const item = queue[0]; // stays first until answered, so a resumed session asks it again
         const [wid, senseIdx] = item.split("#");
         const w = S.wordById[wid];
-        const label = `${groupNo}/${groups}묶음 · ${st.label} · ${done + 1}/${items.length}`;
+        const label = `${basicGroup ? "기본 단어" : `${groupNo}/${groups}묶음`} · ${st.label} · ${done + 1}/${items.length}`;
         if (st.key === "card") {
-          await card(w, label);
+          const r = await card(w, label, false, basicGroup);
           queue.shift();
           done++;
+          if (r === "known") {
+            await markKnown(w);
+            group = group.filter((x) => x.id !== w.id);
+          }
           save(queue, tried, done);
           continue;
         }
@@ -1068,7 +1123,14 @@ async function vocab() {
     sum.vocabPos = null;
     await saveSet();
   }
-  if (!sum.finalDone && todays.length) await finalCheck(todays);
+  // The final check covers the regular words only (basic words have the light drill).
+  const finals = todays.filter((w) => !isBasic(w.id));
+  if (!sum.finalDone && finals.length) await finalCheck(finals);
+  else if (!sum.finalDone) {
+    sum.finalDone = true;
+    S.set.vocab_done_at = new Date().toISOString();
+    await saveSet();
+  }
   home();
 }
 
@@ -1203,15 +1265,18 @@ function wordCardHtml(w, { badge = "", ctx = "", ctxTag = "오늘 지문" } = {}
       </div>`;
 }
 
-function card(w, label, isReview = false) {
+function card(w, label, isReview = false, canSkip = false) {
   return new Promise((resolve) => {
     screen(`
       <div class="bar"><span>${label}</span></div>
-      ${wordCardHtml(w, { badge: !isReview && isRelearn(w.id) ? ` <span class="badge">다시 배우기 · 예전에 외운 단어</span>` : "", ctx: contextOf(w) })}
-      <button class="btn primary big" id="ok">${isReview ? "다시 외웠어요" : "외웠어요"}</button>`);
+      ${wordCardHtml(w, { badge: !isReview && isRelearn(w.id) ? ` <span class="badge">다시 배우기 · 예전에 외운 단어</span>` : canSkip ? ` <span class="badge">기본 단어</span>` : "", ctx: contextOf(w) })}
+      <button class="btn primary big" id="ok">${isReview ? "다시 외웠어요" : "외웠어요"}</button>
+      ${canSkip ? `<button class="btn big" id="known">이미 알아요 · 공부에서 빼기</button>
+        <p class="muted small center">확실히 아는 단어만 빼세요. 뺀 단어는 다시 나오지 않아요.</p>` : ""}`);
     speak(w.word);
     tap("#say", () => speak(w.word));
     tap("#ok", () => resolve());
+    tap("#known", () => resolve("known"));
   });
 }
 
