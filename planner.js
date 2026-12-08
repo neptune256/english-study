@@ -3,6 +3,9 @@ import { isDue, recall, MASTERED_DAYS } from "./memory.js";
 import { addDays } from "./db.js";
 
 export const WORDS_PER_DAY = 20;
+// 기본 단어: words from 수능필수 영단어 VOCA 5000 (words.voca = book number), this many a day on top
+// of the 20, in book order. They get a lighter drill and can be marked "이미 알아요".
+export const BASIC_PER_DAY = 10;
 // At most this many review words a day. The rest stay due and come first on the next days
 // (they are the ones whose memory is strongest today, so waiting a day costs them least).
 export const REVIEWS_PER_DAY = 50;
@@ -154,15 +157,28 @@ export function planDay({ day, state, passages, words, progress, events, usedPas
     .slice(0, REVIEWS_PER_DAY) // weakest first; the rest wait for tomorrow
     .map((p) => p.word_id);
 
+  const basicIds = pickBasic({ words, progress, exclude: wordIds });
+
   return {
     day,
     passage_ids: [...chosen.map((p) => p.id), ...(grammar ? [grammar.id] : [])], // grammar last
-    word_ids: wordIds,
+    word_ids: [...wordIds, ...basicIds], // basic words last: their own lighter group
     review_ids: reviewIds,
     level_at_start: state.level,
     word_level_at_start: state.word_level,
-    summary: { wordsDone: [], reviewsDone: [], readingDone: [], relearnIds },
+    summary: { wordsDone: [], reviewsDone: [], readingDone: [], relearnIds, basicIds },
   };
+}
+
+/** The next basic (VOCA 5000) words never studied, in book order. */
+export function pickBasic({ words, progress, exclude = [] }) {
+  const known = new Set(progress.filter((p) => p.learned_on).map((p) => p.word_id));
+  const skip = new Set(exclude);
+  return words
+    .filter((w) => w.voca && !known.has(w.id) && !skip.has(w.id))
+    .sort((a, b) => a.voca - b.voca)
+    .slice(0, BASIC_PER_DAY)
+    .map((w) => w.id);
 }
 
 export const RELEARN_MAX = 8;
