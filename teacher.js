@@ -296,6 +296,8 @@ function homeworkSection() {
 }
 
 function stockSection(unused, poolLeft, grammarLeft, daysLeft, runout, deepLeft) {
+  const learnedIds = new Set(D.progress.filter((p) => p.learned_on).map((p) => p.word_id));
+  const basicLeft = D.words.filter((w) => w.voca && !learnedIds.has(w.id)).length;
   const reading = unused.filter((p) => p.qtype !== GRAMMAR && p.qtype !== DEEP);
   const bands = [
     { name: "쉬움 1~1.5", lo: 1, hi: 1.5 }, { name: "보통 2~2.5", lo: 2, hi: 2.5 },
@@ -310,6 +312,7 @@ function stockSection(unused, poolLeft, grammarLeft, daysLeft, runout, deepLeft)
   return `<div class="stock">
     <div class="kpi ${readDays <= 5 ? "warn" : ""}"><div class="v">${poolLeft}개</div><div class="l">남은 독해 지문 · ${readDays}일분</div></div>
     <div class="kpi ${grammarLeft <= 5 ? "warn" : ""}"><div class="v">${grammarLeft}개</div><div class="l">남은 어법 문제 · ${grammarLeft}일분</div></div>
+    <div class="kpi ${basicLeft < 30 ? "warn" : ""}"><div class="v">${basicLeft}개</div><div class="l">남은 기본 단어 (수능필수 5000) · 하루 10개</div></div>
     <div class="kpi ${deepLeft <= 1 ? "warn" : ""}"><div class="v">${deepLeft}개</div><div class="l">남은 정독 지문 · 학생이 고를 때만 씀 (5개씩 보충)</div></div>
     <div class="kpi ${daysLeft <= 5 ? "warn" : ""}"><div class="v">${runout.slice(5).replace("-", "/")}</div><div class="l">예상 소진일 (매일 공부할 때)</div></div>
     <div class="kpi"><div class="v">${D.passages.length}개</div><div class="l">전체 보유${lastAdded ? ` · 최근 보충 ${new Date(lastAdded).toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul" })}` : ""}</div></div>
@@ -583,7 +586,7 @@ function dailyTable() {
     const st = d.summary.stats;
     return `<tr class="click" data-day="${d.day}">
       <td>${d.day}</td>
-      <td>${(d.summary.wordsDone || []).length}/${d.word_ids.length}${(d.summary.relearnIds || []).length ? ` <span class="tag-re">(다시 ${d.summary.relearnIds.length})</span>` : ""} · 첫 시도 ${pct(drill.filter((e) => e.correct).length, drill.length)}</td>
+      <td>${(d.summary.wordsDone || []).length}/${d.word_ids.length}${(d.summary.relearnIds || []).length ? ` <span class="tag-re">(다시 ${d.summary.relearnIds.length})</span>` : ""}${(d.summary.basicIds || []).length ? ` <span class="tag-re">(기본 ${d.summary.basicIds.length}${(d.summary.knownIds || []).length ? ` · 이미 앎 ${d.summary.knownIds.length}` : ""})</span>` : ""} · 첫 시도 ${pct(drill.filter((e) => e.correct).length, drill.length)}</td>
       <td>${rev.length ? `${rev.filter((e) => e.correct).length}/${rev.length}` : "–"}</td>
       <td>${d.passage_ids.map((id) => {
         const r = read.find((x) => x.id === id);
@@ -609,8 +612,9 @@ function showDay(day) {
     const mine = ev.filter((e) => e.kind === "drill" && e.word_id === id);
     const wrongStages = mine.filter((e) => !e.correct).map((e) => stageKo(e.stage));
     const re = (d.summary.relearnIds || []).includes(id);
-    return `<tr><td><b>${esc(w?.word)}</b>${re ? `<span class="tag-re">다시 배우기</span>` : ""}</td><td>${esc(w?.meaning)}</td>
-      <td>${mine.length ? (wrongStages.length ? `<span class="x">${wrongStages.length}회</span> <span class="small muted">${[...new Set(wrongStages)].join(", ")}</span>` : `<span class="o">0</span>`) : "미학습"}</td></tr>`;
+    const basic = (d.summary.basicIds || []).includes(id), known = (d.summary.knownIds || []).includes(id);
+    return `<tr><td><b>${esc(w?.word)}</b>${re ? `<span class="tag-re">다시 배우기</span>` : ""}${basic ? `<span class="tag-re">기본</span>` : ""}</td><td>${esc(w?.meaning)}</td>
+      <td>${known ? `<span class="muted">이미 알아요</span>` : mine.length ? (wrongStages.length ? `<span class="x">${wrongStages.length}회</span> <span class="small muted">${[...new Set(wrongStages)].join(", ")}</span>` : `<span class="o">0</span>`) : "미학습"}</td></tr>`;
   });
   const read = d.summary.readingDone || [];
   const passages = d.passage_ids.map((id) => {
