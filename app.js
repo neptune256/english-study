@@ -291,8 +291,11 @@ const wrongIds = (set) => {
   const wrong = new Set((set.summary.readingDone || []).filter((r) => !r.correct).map((r) => r.id));
   return set.passage_ids.filter((id) => wrong.has(id) && S.passageById[id]);
 };
-/** Does this day have a last step (analysis or 정독)? Before the reading is done we can't tell yet. */
-const lastStepNeeded = (set) => (readingFinished(set) ? wrongIds(set).length > 0 : set.passage_ids.length > 0);
+/** Wrong 독해 passages only (the grammar question left out). */
+const readingWrong = (set) => wrongIds(set).filter((id) => !isGrammar(id));
+/** Does this day have a last step (analysis or 정독)? Only a wrong 독해 answer calls for one:
+ *  a day where just the grammar question was missed skips it. Before the reading is done we can't tell yet. */
+const lastStepNeeded = (set) => (readingFinished(set) ? readingWrong(set).length > 0 : set.passage_ids.length > 0);
 
 // ───────────── last step: 지문 분석 or 정독 (the student picks one) ─────────────
 // 정독: a Claude-written passage (about 300 words) built from words the student already learned,
@@ -317,6 +320,7 @@ function lastStepText(s, readLeft) {
   if (sum.deep?.done) return `${dw} · 완료`;
   if (readLeft) return "독해·어법을 다 풀면 지문 분석과 정독 지문 중 하나를 골라요";
   if (!wrongIds(s).length) return "🎉 독해·어법을 다 맞혀서 오늘은 분석도 정독도 쉬어요";
+  if (!readingWrong(s).length) return "독해를 다 맞혀서 오늘은 분석도 정독도 쉬어요 (틀린 어법은 수업 때 봐요)";
   return `틀린 문제 ${wrongIds(s).length}개 분석(PDF 제출) 또는 정독 지문 1개 중 하나 고르기`;
 }
 
@@ -403,11 +407,12 @@ function confetti() {
 
 /** Every reading and grammar answer right: no analysis and no 정독 today. */
 function allCorrect() {
+  const gramMissed = wrongIds(S.set).length > 0; // only the grammar question was wrong
   screen(`<div class="card center celebrate">
     <div class="pick-emoji">🎉</div>
-    <h2>독해·어법 모두 정답!</h2>
-    <p>다 맞혔으니 오늘은 <b>지문 분석도, 정독도 안 해도 돼요.</b></p>
-    <p class="muted small">정확하게 읽었다는 뜻이에요. 푹 쉬어요!</p>
+    <h2>${gramMissed ? "독해 모두 정답!" : "독해·어법 모두 정답!"}</h2>
+    <p>${gramMissed ? "독해를 다 맞혔으니" : "다 맞혔으니"} 오늘은 <b>지문 분석도, 정독도 안 해도 돼요.</b></p>
+    <p class="muted small">${gramMissed ? "틀린 어법 문제는 수업 때 같이 봐요." : "정확하게 읽었다는 뜻이에요. 푹 쉬어요!"}</p>
     <button class="btn primary big" id="go">좋아요</button></div>`);
   confetti();
   tap("#go", () => home());
@@ -1691,7 +1696,7 @@ async function reading() {
     await saveSet();
   }
   if (!S.set.reading_done_at) await finishDay();
-  if (ids.length && readingFinished(S.set) && !wrongIds(S.set).length) return allCorrect();
+  if (ids.length && readingFinished(S.set) && !readingWrong(S.set).length) return allCorrect();
   home();
 }
 

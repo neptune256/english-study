@@ -207,7 +207,11 @@ function dayWork(day) {
   const read = s.readingDone || [];
   // The analysis covers the problems answered wrong; a day with none needs no analysis.
   const readAll = d.passage_ids.every((id) => (s.readingDone || []).find((r) => r.id === id));
-  const needsAnalysis = s.analysis || (readAll ? (s.readingDone || []).some((r) => !r.correct) : d.passage_ids.length > 0);
+  // Only a wrong 독해 answer calls for it: missing just the grammar question skips the last step.
+  const qtypeOf = (id) => D.passages.find((p) => p.id === id)?.qtype;
+  const readWrong = read.filter((r) => !r.correct && qtypeOf(r.id) !== GRAMMAR);
+  const gramOnly = readAll && !readWrong.length && read.some((r) => !r.correct);
+  const needsAnalysis = s.analysis || (readAll ? readWrong.length > 0 : d.passage_ids.length > 0);
   const parts = [];
   if (d.review_ids.length) {
     const n = new Set(s.reviewsDone || []).size;
@@ -241,7 +245,7 @@ function dayWork(day) {
   if (dp) parts.push({ name: "정독 지문", done: dp.results.length, total: 5, ok: deepDone, note: deepDone ? `${deepRight(dp)}/${dp.results.length} 정답${deepBad ? " · 분석도 해야 함" : ""}` : "푸는 중" });
   if (s.analysis || deepBad) parts.push({ name: "지문 분석 PDF", done: s.analysis ? 1 : 0, total: 1, ok: Boolean(s.analysis), note: s.analysis ? "제출함" : "" });
   else if (needsAnalysis && !deepDone && !dp) parts.push({ name: "지문 분석 또는 정독", done: 0, total: 1, ok: false, note: readAll ? "" : "독해 후 학생이 고름" });
-  else if (!needsAnalysis && readAll && d.passage_ids.length) parts.push({ name: "분석·정독", done: 1, total: 1, ok: true, note: "독해·어법 다 맞혀서 쉬는 날 🎉" });
+  else if (!needsAnalysis && readAll && d.passage_ids.length) parts.push({ name: "분석·정독", done: 1, total: 1, ok: true, note: gramOnly ? "어법만 틀려서 쉬는 날 · 수업 때 어법 확인" : "독해·어법 다 맞혀서 쉬는 날 🎉" });
   const started = parts.some((p) => p.done > 0) || ev.length > 0;
   const status = parts.every((p) => p.ok) ? "done" : started ? "part" : "none";
   return { day, opened: true, status, parts, ms: ev.reduce((a, e) => a + (e.ms || 0), 0), analysis: s.analysis };
